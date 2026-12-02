@@ -1,0 +1,40 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Resolves every crate ratatui_dsl can declare (ratatui-core, ratatui-widgets, crossterm,
+# ratatui-crossterm, plus proptest) into lib/ratatui_dsl/vetted/Cargo.lock.
+# Generated crates are pinned to this lock via Lockfile.pin and built with --locked.
+$LOAD_PATH.unshift File.expand_path("../lib", __dir__)
+require "ratatui_dsl"
+require "fileutils"
+require "tmpdir"
+
+deps = RatatuiDsl::Emit::VET_DEPS.map { |name, req| "#{name} = #{req}" }
+R2rCore::VETTED_BINDING_CRATES.each do |name, ver|
+  next if RatatuiDsl::Emit::VET_DEPS.key?(name)
+
+  deps << "#{name} = #{RatatuiDsl.rstr(ver)}"
+end
+manifest = <<~TOML
+  [package]
+  name = "ratatui_dsl_vetted"
+  version = "#{RatatuiDsl::VERSION}"
+  edition = "2021"
+  publish = false
+
+  [dependencies]
+  #{deps.join("\n")}
+
+  [dev-dependencies]
+  proptest = "#{Laws::Proptest::VERSION}"
+TOML
+
+Dir.mktmpdir do |dir|
+  File.write(File.join(dir, "Cargo.toml"), manifest)
+  FileUtils.mkdir_p(File.join(dir, "src"))
+  File.write(File.join(dir, "src/main.rs"), "#![forbid(unsafe_code)]\nfn main() {}\n")
+  system("cargo", "generate-lockfile", chdir: dir) or abort "bin/vet_lock: cargo generate-lockfile failed"
+  FileUtils.mkdir_p(File.dirname(RatatuiDsl::Emit::VETTED_LOCK))
+  FileUtils.cp(File.join(dir, "Cargo.lock"), RatatuiDsl::Emit::VETTED_LOCK)
+end
+puts "wrote #{RatatuiDsl::Emit::VETTED_LOCK}"

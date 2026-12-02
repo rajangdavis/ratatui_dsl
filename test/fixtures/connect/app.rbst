@@ -1,0 +1,10 @@
+# Composed binary connecting a ratatui_dsl TUI (`backend: :crossterm`) to an rmcp_dsl MCP server over :mcp.
+compose :desk_tui do
+  part :notes, dsl: :mcp
+  part :board, dsl: :tui
+  output :binary do
+    serve :notes
+    entry :board
+    connect :board, to: :notes, over: :mcp
+  end
+end

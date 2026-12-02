@@ -1,0 +1,85 @@
+# frozen_string_literal: true
+
+tui "board", backend: :crossterm do
+  state do
+    field :shown, :string, default: ""
+    field :error, :string, default: ""
+    field :focus, :string, default: "main"
+  end
+
+  on_start do
+    Notes.greet("cockpit", 1, then: :on_reply, fail: :on_error)
+  end
+
+  action :ask do
+    Notes.greet("raj", 2, then: :on_reply, fail: :on_error)
+  end
+
+  action :tag do
+    Notes.tag(["raj", @shown], [1, 2], then: :on_reply)
+  end
+
+  action :check_ping do
+    Notes.ping(then: :on_reply, fail: :on_error)
+  end
+
+  action :list_all_runs do
+    Notes.runs(then: :on_reply, fail: :on_error)
+  end
+
+  action :list_project_runs do
+    Notes.runs(nil, "raj_tui", then: :on_reply)
+  end
+
+  action :show_one_run do
+    Notes.runs(42, "raj_tui", then: :on_reply)
+  end
+
+  action :on_reply, answer: :string do
+    @shown = answer
+  end
+
+  action :on_error, msg: :string do
+    @error = msg
+  end
+
+  action :quit do
+    quit!
+  end
+
+  key "ctrl-c", :quit, always: true
+  key "q", :quit
+  key "g", :ask
+  key "t", :tag
+  key "p", :check_ping
+  key "r", :list_all_runs
+  key "f", :list_project_runs
+  key "o", :show_one_run
+
+  view :Main do
+    vstack do
+      pane title: "Board", borders: :all, fill: 1 do
+        text "Reply: #{@shown}", len: 1
+        text "Error: #{@error}", len: 1
+      end
+      text "[g] greet  [t] tag  [q] quit", len: 1
+    end
+  end
+
+  law :on_start_and_key_queue_mcp_effects do
+    started = sent?(Notes.greet("cockpit", 1, then: :on_reply, fail: :on_error))
+    press("g")
+    asked = sent?(Notes.greet("raj", 2, then: :on_reply, fail: :on_error))
+    press("t")
+    tagged = sent?(Notes.tag(["raj", ""], [1, 2], then: :on_reply))
+    press("p")
+    pinged = sent?(Notes.ping(then: :on_reply, fail: :on_error))
+    press("r")
+    all_runs = sent?(Notes.runs(then: :on_reply, fail: :on_error))
+    press("f")
+    proj_runs = sent?(Notes.runs(nil, "raj_tui", then: :on_reply))
+    press("o")
+    one_run = sent?(Notes.runs(42, "raj_tui", then: :on_reply))
+    started && asked && tagged && pinged && all_runs && proj_runs && one_run
+  end
+end

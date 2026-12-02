@@ -1,0 +1,128 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+$LOAD_PATH.unshift File.expand_path("../lib", __dir__)
+require "optparse"
+require "json"
+require "ratatui_dsl"
+
+# ratatui_dsl lsp                                           stdio LSP server for tui & fragment dsl: :tui files
+# ratatui_dsl rbi   FILE.rbst [FILE2.rbst ...]              print generated Sorbet RBI for app models/actions/views/effects
+# ratatui_dsl check FILE.rbst [--format json]               validate only; write nothing
+# ratatui_dsl emit  FILE.rbst [-o DIR]                      write the crate and pin Cargo.lock, no build
+# ratatui_dsl build FILE.rbst [-o DIR] [--release]          emit and cargo build --locked
+# ratatui_dsl test  FILE.rbst [-o DIR]                      emit and cargo test --locked (runs all laws)
+# ratatui_dsl shot  FILE.rbst [-o DIR] [--size WxH] [--press KEY]...  build and dump headless buffer to stdout
+# ratatui_dsl run   FILE.rbst [-o DIR] [--release] -- ARGS  build and execute the binary
+# Exit codes: 0 ok, 1 check/law failed, 2 usage, 3 build failed.
+SUBCOMMANDS = %w[lsp rbi check emit build test shot run].freeze
+
+cmd = SUBCOMMANDS.include?(ARGV.first) ? ARGV.shift : nil
+out = nil
+release = false
+format = "text"
+size = "80x24"
+presses = []
+rest = (i = ARGV.index("--")) ? ARGV.slice!(i..).drop(1) : []
+
+parser = OptionParser.new do |o|
+  o.banner = "usage: ratatui_dsl lsp\n       ratatui_dsl rbi FILE.rbst [...]\n       ratatui_dsl {check|emit|build|test|shot|run} FILE.rbst [-o DIR] [--release] [--format json] [--size WxH] [--press KEY] [-- ARGS]"
+  o.on("-o", "--out DIR", "crate directory (default build/NAME)") { |v| out = v }
+  o.on("--release", "build/run with cargo --release") { release = true }
+  o.on("--format FMT", %w[text json], "check output format: text (default) or json") { |v| format = v }
+  o.on("--size WxH", "shot dimensions (default 80x24)") { |v| size = v }
+  o.on("--press KEY", "shot: send a key before rendering (repeatable)") { |v| presses << v }
+  o.on("--version", "print ratatui_dsl version") { puts "ratatui_dsl #{RatatuiDsl::VERSION}"; exit }
+end
+
+begin
+  parser.parse!
+rescue OptionParser::ParseError => e
+  warn "ratatui_dsl: #{e.message}\n#{parser}"
+  exit 2
+end
+
+if cmd == "lsp"
+  unless ARGV.empty? && rest.empty?
+    warn parser.to_s
+    exit 2
+  end
+  RatatuiDsl::Lsp::Server.new($stdin, $stdout).run
+  exit 0
+end
+
+if cmd == "rbi"
+  if ARGV.empty? || !rest.empty?
+    warn parser.to_s
+    exit 2
+  end
+  begin
+    print RatatuiDsl::Rbi.generate(ARGV)
+    exit 0
+  rescue RatatuiDsl::CompileError => e
+    warn e.render
+    exit 1
+  end
+end
+
+file = ARGV.shift
+unless cmd && file && ARGV.empty? && (rest.empty? || cmd == "run")
+  warn parser.to_s
+  exit 2
+end
+
+begin
+  program = RatatuiDsl.compile(file)
+rescue RatatuiDsl::CompileError => e
+  if format == "json"
+    puts JSON.generate({ "ok" => false, "errors" => e.diagnostics.map(&:to_h) })
+  else
+    warn e.render
+  end
+  exit 1
+end
+
+app = program.app
+if cmd == "check"
+  summary = {
+    "ok" => true,
+    "name" => app.name,
+    "models" => app.models.keys,
+    "slots" => app.slots.map(&:name),
+    "actions" => app.actions.keys,
+    "views" => app.views.keys,
+    "scopes" => app.scopes.keys,
+    "laws" => program.laws.map { |l| l["name"] }
+  }
+  if format == "json"
+    puts JSON.generate(summary)
+  else
+    puts "#{file}: ok (#{app.views.size} views, #{app.actions.size} actions, #{app.slots.size} slots, #{program.laws.size} laws)"
+  end
+  exit 0
+end
+
+out ||= File.join("build", app.name)
+begin
+  locked = RatatuiDsl.emit_crate(program, file, out)
+rescue RatatuiDsl::CompileError => e
+  warn e.render
+  exit 3
+end
+exit 0 if cmd == "emit"
+
+case cmd
+when "build"
+  exit(RatatuiDsl.cargo(["build", "-q", *("--release" if release)], out, locked) ? 0 : 3)
+when "test"
+  exit(RatatuiDsl.cargo(["test", "-q"], out, locked) ? 0 : 1)
+when "shot"
+  exit 3 unless RatatuiDsl.cargo(["build", "-q", *("--release" if release)], out, locked)
+  bin = RatatuiDsl.binary_path(out, app.name, release: release)
+  shot_args = ["--shot", size] + presses.flat_map { |k| ["--press", k] }
+  exec(bin, *shot_args)
+when "run"
+  exit 3 unless RatatuiDsl.cargo(["build", "-q", *("--release" if release)], out, locked)
+  bin = RatatuiDsl.binary_path(out, app.name, release: release)
+  exec(bin, *rest)
+end
